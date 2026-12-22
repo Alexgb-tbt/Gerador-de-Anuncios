@@ -208,6 +208,7 @@ function App() {
   const [toast, setToast] = useState('')
   const [saveStatus, setSaveStatus] = useState('Preencha um anúncio para salvar automaticamente')
   const [historyFilter, setHistoryFilter] = useState('')
+  const [previewEditing, setPreviewEditing] = useState(false)
   const importBackupRef = useRef(null)
 
   useEffect(() => {
@@ -452,16 +453,9 @@ function App() {
         if (error) throw error
         attachment = { pdf_path: path, pdf_name: file.name }
       }
-      const lines = text.split(/\r?\n/).filter((line) => line.trim())
-      const title = item.titulo.trim() || (lines.length > 1 ? lines[0].replace(/^\d+[).-]\s*/, '') : file.name.replace(/\.[^.]+$/, ''))
-      const body = text.trim()
-        ? item.titulo.trim() ? text.trim() : lines.length > 1 ? lines.slice(1).join('\n').trim() : text.trim()
-        : item.corpo
       updateAnnouncement(item.id, {
         ...attachment,
-        titulo: title,
-        corpo: body,
-        negrito_spans: extension === 'pdf' ? [] : item.negrito_spans || [],
+        ...(text.trim() ? { corpo: text.trim() } : {}),
       })
       setToast(extension === 'pdf'
         ? text.trim()
@@ -698,21 +692,43 @@ function App() {
                 </section>
               </section>
               <aside className="preview-panel">
-                <div className="preview-heading"><div><h2>Prévia dos anúncios</h2><p>Visualização para impressão</p></div><button className="icon-button" title="Gerar PDF" onClick={printBulletin}><Icon name="printer" size={17} /></button></div>
+                <div className="preview-heading">
+                  <div><h2>Prévia dos anúncios</h2><p>{previewEditing ? 'Edite os campos diretamente nesta prévia' : 'Visualização para impressão'}</p></div>
+                  <div className="preview-heading-actions">
+                    <button type="button" className="small-button" onClick={() => setPreviewEditing((editing) => !editing)}>{previewEditing ? 'Concluir edição' : 'Editar prévia'}</button>
+                    <button className="icon-button" title="Gerar PDF" onClick={printBulletin}><Icon name="printer" size={17} /></button>
+                  </div>
+                </div>
                 <article className="bulletin-preview">
-                  <h2>{draft.titulo_geral || 'Anúncios'}</h2>
-                  {draft.subtitulo && <h3>{draft.subtitulo}</h3>}
-                  {draft.data && <div className="preview-date">{draft.data}</div>}
-                  {draft.oracao_inicial && <p className="preview-prayer"><strong>Oração inicial:</strong> {draft.oracao_inicial}</p>}
-                  {draft.oracao_final && <p className="preview-prayer"><strong>Oração final:</strong> {draft.oracao_final}</p>}
-                  {draft.assuntos && <h4>{draft.assuntos}</h4>}
-                  {draft.anuncios.filter((item) => item.titulo.trim() || item.corpo.trim()).map((item, index) => (
+                  <h2>{previewEditing
+                    ? <input className="preview-edit-field preview-edit-main-title" aria-label="Título geral" value={draft.titulo_geral} onChange={(event) => updateDraft({ titulo_geral: event.target.value })} />
+                    : draft.titulo_geral || 'Anúncios'}</h2>
+                  {(previewEditing || draft.subtitulo) && (previewEditing
+                    ? <h3><input className="preview-edit-field preview-edit-subtitle" aria-label="Subtítulo" value={draft.subtitulo} onChange={(event) => updateDraft({ subtitulo: event.target.value })} /></h3>
+                    : <h3>{draft.subtitulo}</h3>)}
+                  {(previewEditing || draft.data) && (previewEditing
+                    ? <div className="preview-date"><input className="preview-edit-field preview-edit-date" aria-label="Data" value={draft.data} onChange={(event) => updateDraft({ data: event.target.value })} /></div>
+                    : <div className="preview-date">{draft.data}</div>)}
+                  {(previewEditing || draft.oracao_inicial) && <p className="preview-prayer"><strong>Oração inicial:</strong> {previewEditing
+                    ? <input className="preview-edit-field preview-edit-inline" aria-label="Oração inicial" value={draft.oracao_inicial} onChange={(event) => updateDraft({ oracao_inicial: event.target.value })} />
+                    : draft.oracao_inicial}</p>}
+                  {(previewEditing || draft.oracao_final) && <p className="preview-prayer"><strong>Oração final:</strong> {previewEditing
+                    ? <input className="preview-edit-field preview-edit-inline" aria-label="Oração final" value={draft.oracao_final} onChange={(event) => updateDraft({ oracao_final: event.target.value })} />
+                    : draft.oracao_final}</p>}
+                  {(previewEditing || draft.assuntos) && (previewEditing
+                    ? <h4><input className="preview-edit-field preview-edit-subjects" aria-label="Assuntos" value={draft.assuntos} onChange={(event) => updateDraft({ assuntos: event.target.value })} /></h4>
+                    : <h4>{draft.assuntos}</h4>)}
+                  {draft.anuncios.filter((item) => previewEditing || item.titulo.trim() || item.corpo.trim()).map((item, index) => (
                     <section className="preview-announcement" key={item.id}>
-                      <h5>{index + 1}) {item.titulo || '(Sem título)'}</h5>
-                      <p><FormattedText text={item.corpo} spans={item.negrito_spans || []} /></p>
+                      <h5>{previewEditing
+                        ? <label className="preview-announcement-title"><span>{index + 1})</span><input className="preview-edit-field" aria-label={`Título do anúncio ${index + 1}`} value={item.titulo} onChange={(event) => updateAnnouncement(item.id, { titulo: event.target.value })} placeholder="Título do anúncio" /></label>
+                        : `${index + 1}) ${item.titulo || '(Sem título)'}`}</h5>
+                      {previewEditing
+                        ? <textarea className="preview-edit-field preview-edit-body" aria-label={`Texto do anúncio ${index + 1}`} rows="5" value={item.corpo} onChange={(event) => updateAnnouncement(item.id, { corpo: event.target.value })} placeholder="Texto do anúncio..." />
+                        : <p><FormattedText text={item.corpo} spans={item.negrito_spans || []} /></p>}
                     </section>
                   ))}
-                  {!draft.anuncios.some((item) => item.titulo || item.corpo) && <p className="preview-empty">Digite os anúncios ao lado para visualizar a página.</p>}
+                  {!previewEditing && !draft.anuncios.some((item) => item.titulo || item.corpo) && <p className="preview-empty">Digite os anúncios ao lado para visualizar a página.</p>}
                 </article>
                 <div className="preview-footer"><span>Formato A4 · Margens para impressão</span><button className="text-button" onClick={printBulletin}>Gerar PDF</button></div>
               </aside>
