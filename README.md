@@ -15,7 +15,7 @@ Aplicação web para criar e sincronizar anúncios da Congregação Alfredo Chav
 - Prévia e impressão em PDF (selecione “Salvar como PDF” na janela de impressão).
 - Edição das necessidades locais e cópia formatada para WhatsApp.
 - Importação e exportação de backup do histórico em JSON.
-- Extração de texto de arquivos TXT, MD, CSV e JSON.
+- Importação de PDF original privado com cópia editável do texto extraído, além de TXT, MD, CSV e JSON.
 - Sincronização privada entre dispositivos com conta Supabase.
 
 ## Ativar sincronização entre dispositivos
@@ -33,5 +33,7 @@ Aplicação web para criar e sincronizar anúncios da Congregação Alfredo Chav
 5. Reinicie o aplicativo. Crie uma conta com e-mail e senha na tela de acesso. No primeiro acesso, os anúncios deste navegador são copiados para a nuvem. Em outros dispositivos, entre com a mesma conta.
 
 Os dados na nuvem são protegidos por políticas que permitem a cada conta acessar apenas o próprio espaço de trabalho. Quando uma conta já tem dados na nuvem, eles substituem os dados locais daquele navegador. Alterações feitas enquanto conectado sincronizam automaticamente.
+
+Para importar e guardar os PDFs originais, execute novamente `supabase/schema.sql` no SQL Editor. O script cria um bucket privado, limitado a PDFs de até 20 MB, com acesso restrito à conta proprietária.
 
 Sem as credenciais Supabase, o aplicativo continua funcionando em modo local, mas os dados ficam somente naquele navegador. Para acessar por outros dispositivos, o site também precisa estar publicado em um endereço permanente; o endereço temporário de desenvolvimento não é uma hospedagem permanente.

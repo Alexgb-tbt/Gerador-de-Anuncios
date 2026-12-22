@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import seedHistory from './data/historico_anuncios.json'
+import { extractPdfText } from './lib/pdf-text'
 import { supabase } from './lib/supabase'
 import './App.css'
 
@@ -141,7 +142,7 @@ function bulletinLabel(item) {
   return `${formatDate(item.data)} — ${title}${suffix}`
 }
 
-function AnnouncementCard({ item, index, canRemove, onChange, onRemove, onExtract }) {
+function AnnouncementCard({ item, index, canRemove, onChange, onRemove, onExtract, onOpenPdf }) {
   const bodyRef = useRef(null)
   const [message, setMessage] = useState('')
 
@@ -165,11 +166,12 @@ function AnnouncementCard({ item, index, canRemove, onChange, onRemove, onExtrac
         <div className="number-badge">{String(index + 1).padStart(2, '0')}</div>
         <div className="card-heading-text"><strong>Anúncio {index + 1}</strong><span>Preencha título e conteúdo do anúncio</span></div>
         <div className="card-tools">
-          <label className="small-button upload-label"><Icon name="upload" size={15} /> Extrair texto<input type="file" accept=".txt,.md,.csv,.json,text/plain,application/json" onChange={(event) => onExtract(event, item)} /></label>
+          <label className="small-button upload-label"><Icon name="upload" size={15} /> Importar arquivo<input type="file" accept=".pdf,.txt,.md,.csv,.json,application/pdf,text/plain,application/json" onChange={(event) => onExtract(event, item)} /></label>
           <button type="button" className="small-button bold-button" title="Negrito (Ctrl+B)" onMouseDown={(event) => event.preventDefault()} onClick={formatSelection}>B</button>
           {canRemove && <button type="button" className="small-button remove-button" title="Remover anúncio" onClick={onRemove}><Icon name="trash" size={15} /></button>}
         </div>
       </div>
+      {item.pdf_path && <div className="pdf-attachment"><Icon name="file" size={14} /><span>{item.pdf_name || 'PDF original anexado'}</span><button type="button" onClick={() => onOpenPdf(item.pdf_path)}>Abrir PDF original</button></div>}
       <label className="field-label">Título do anúncio
         <input value={item.titulo} onChange={(event) => onChange({ titulo: event.target.value })} placeholder="Ex.: Reunião especial da congregação" />
       </label>
@@ -330,6 +332,7 @@ function App() {
           titulo: item.titulo,
           corpo: item.corpo,
           negrito_spans: item.negrito_spans || [],
+          ...(item.pdf_path ? { pdf_path: item.pdf_path, pdf_name: item.pdf_name } : {}),
         })),
         atualizado_em: new Date().toLocaleString('pt-BR'),
       }
@@ -425,25 +428,68 @@ function App() {
     event.target.value = ''
     if (!file) return
     const extension = file.name.split('.').pop()?.toLowerCase()
-    if (!['txt', 'md', 'csv', 'json'].includes(extension)) {
-      setToast('Nesta versão web, a extração aceita TXT, MD, CSV e JSON. Para PDF ou DOCX, copie o texto e cole no campo.')
+    if (!['pdf', 'txt', 'md', 'csv', 'json'].includes(extension)) {
+      setToast('A extração aceita PDF, TXT, MD, CSV e JSON. Para DOCX, copie o texto e cole no campo.')
       return
     }
     try {
-      let text = await file.text()
+      let text = extension === 'pdf' ? await extractPdfText(file) : await file.text()
       if (extension === 'json') text = JSON.stringify(JSON.parse(text), null, 2)
-      if (!text.trim()) {
-        setToast('Não foi encontrado texto no arquivo.')
-        return
+      let attachment = {}
+      if (extension === 'pdf') {
+        if (!supabase || !authUser) {
+          setToast('Entre na conta sincronizada para guardar o PDF original com segurança.')
+          return
+        }
+        if (file.size > 20 * 1024 * 1024) {
+          setToast('O PDF deve ter no máximo 20 MB.')
+          return
+        }
+        const path = `${authUser.id}/${draft.id}/${item.id}/${newId()}.pdf`
+        const { error } = await supabase.storage
+          .from('bulletin-pdfs')
+          .upload(path, file, { contentType: 'application/pdf', upsert: false })
+        if (error) throw error
+        attachment = { pdf_path: path, pdf_name: file.name }
       }
       const lines = text.split(/\r?\n/).filter((line) => line.trim())
       const title = item.titulo.trim() || (lines.length > 1 ? lines[0].replace(/^\d+[).-]\s*/, '') : file.name.replace(/\.[^.]+$/, ''))
-      const body = item.titulo.trim() ? text.trim() : (lines.length > 1 ? lines.slice(1).join('\n').trim() : text.trim())
-      updateAnnouncement(item.id, { titulo: title, corpo: body, negrito_spans: [] })
-      setToast(`Texto extraído de ${file.name}.`)
+      const body = text.trim()
+        ? item.titulo.trim() ? text.trim() : lines.length > 1 ? lines.slice(1).join('\n').trim() : text.trim()
+        : item.corpo
+      updateAnnouncement(item.id, {
+        ...attachment,
+        titulo: title,
+        corpo: body,
+        negrito_spans: extension === 'pdf' ? [] : item.negrito_spans || [],
+      })
+      setToast(extension === 'pdf'
+        ? text.trim()
+          ? `PDF original guardado e texto importado de ${file.name}.`
+          : `PDF original guardado. Não havia texto selecionável; o texto pode ser digitado no campo.`
+        : `Texto importado de ${file.name}.`)
     } catch (error) {
       setToast(`Não foi possível ler o arquivo: ${error.message}`)
     }
+  }
+
+  async function openPdfAttachment(path) {
+    if (!supabase || !authUser) {
+      setToast('Entre na conta para abrir o PDF original salvo na nuvem.')
+      return
+    }
+    const { data, error } = await supabase.storage
+      .from('bulletin-pdfs')
+      .createSignedUrl(path, 300)
+    if (error) {
+      setToast(`Não foi possível abrir o PDF: ${error.message}`)
+      return
+    }
+    const link = document.createElement('a')
+    link.href = data.signedUrl
+    link.target = '_blank'
+    link.rel = 'noopener noreferrer'
+    link.click()
   }
 
   async function extractNeeds(event) {
@@ -451,12 +497,12 @@ function App() {
     event.target.value = ''
     if (!file) return
     const extension = file.name.split('.').pop()?.toLowerCase()
-    if (!['txt', 'md', 'csv', 'json'].includes(extension)) {
-      setToast('A extração de temas aceita TXT, MD, CSV e JSON. Para PDF ou DOCX, copie o texto para um arquivo TXT.')
+    if (!['pdf', 'txt', 'md', 'csv', 'json'].includes(extension)) {
+      setToast('A extração de temas aceita PDF, TXT, MD, CSV e JSON. Para DOCX, copie o texto para um arquivo TXT.')
       return
     }
     try {
-      const text = await file.text()
+      const text = extension === 'pdf' ? await extractPdfText(file) : await file.text()
       const lines = text.split(/\r?\n/)
         .map((line) => line.trim().replace(/^(?:→\s*)?Tema\s*\d+\s*:\s*/i, ''))
         .filter((line) => line && line.toLowerCase() !== '*necessidades locais*')
@@ -647,7 +693,7 @@ function App() {
                 </section>
                 <section className="announcement-section">
                   <div className="section-heading"><div><h2>Anúncios</h2><p>Adicione o título e o texto de cada item</p></div><span className="item-count">{draft.anuncios.length}</span></div>
-                  {draft.anuncios.map((item, index) => <AnnouncementCard key={item.id} item={item} index={index} canRemove={draft.anuncios.length > 1} onChange={(patch) => updateAnnouncement(item.id, patch)} onRemove={() => removeAnnouncement(item.id)} onExtract={extractText} />)}
+                  {draft.anuncios.map((item, index) => <AnnouncementCard key={item.id} item={item} index={index} canRemove={draft.anuncios.length > 1} onChange={(patch) => updateAnnouncement(item.id, patch)} onRemove={() => removeAnnouncement(item.id)} onExtract={extractText} onOpenPdf={openPdfAttachment} />)}
                   <button className="add-card-button" onClick={addAnnouncement}><Icon name="plus" size={17} /> Adicionar outro anúncio</button>
                 </section>
               </section>
