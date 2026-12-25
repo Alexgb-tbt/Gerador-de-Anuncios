@@ -212,6 +212,7 @@ function App() {
   const [historyFilter, setHistoryFilter] = useState('')
   const [previewEditing, setPreviewEditing] = useState(false)
   const importBackupRef = useRef(null)
+  const importBasePdfRef = useRef(null)
 
   useEffect(() => {
     if (!supabase) return undefined
@@ -489,6 +490,47 @@ function App() {
       link.rel = 'noopener noreferrer'
       link.click()
       setToast('PDF aberto para extração; registo mantido na base sem alterar o anúncio.')
+    }
+  }
+
+  async function importPdfToBase(event) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+
+    if (!file.name.toLowerCase().endsWith('.pdf') && file.type !== 'application/pdf') {
+      setToast('Selecione um arquivo em formato PDF.')
+      return
+    }
+
+    if (!supabase || !authUser) {
+      setToast('Entre na conta sincronizada para guardar o PDF na base.')
+      return
+    }
+
+    if (file.size > 20 * 1024 * 1024) {
+      setToast('O PDF deve ter no máximo 20 MB.')
+      return
+    }
+
+    try {
+      const path = `${authUser.id}/base/${newId()}.pdf`
+      const { error } = await supabase.storage
+        .from('bulletin-pdfs')
+        .upload(path, file, { contentType: 'application/pdf', upsert: false })
+      if (error) throw error
+
+      const entry = {
+        id: newId(),
+        pdf_path: path,
+        pdf_name: file.name,
+        extraido_em: new Date().toLocaleString('pt-BR'),
+      }
+
+      setBasePdfs((current) => [entry, ...current])
+      setToast(`PDF "${file.name}" guardado na base sem alterar nenhum anúncio.`)
+    } catch (error) {
+      setToast(`Não foi possível importar o PDF: ${error.message}`)
     }
   }
 
@@ -814,6 +856,8 @@ function App() {
                   <button className="secondary-button" onClick={exportBackup}><Icon name="download" size={16} /> Backup</button>
                   <button className="secondary-button" onClick={() => importBackupRef.current?.click()}><Icon name="upload" size={16} /> Importar</button>
                   <input ref={importBackupRef} className="visually-hidden" type="file" accept=".json,application/json" onChange={importBackup} />
+                  <button type="button" className="secondary-button" onClick={() => importBasePdfRef.current?.click()}><Icon name="upload" size={16} /> Importar PDF para a base</button>
+                  <input ref={importBasePdfRef} className="visually-hidden" type="file" accept=".pdf,application/pdf" onChange={importPdfToBase} />
                 </div>
               </div>
               <div className="table-wrap">
@@ -826,14 +870,7 @@ function App() {
                       <td>
                         <div className="table-actions">
                           <button className="text-button" onClick={() => openBulletin(item)}>Abrir</button>
-                          <button
-                            type="button"
-                            className="text-button"
-                            onClick={() => extractExistingBulletinPdf(item)}
-                            title="Extrair PDF para a base sem alterar o anúncio"
-                          >
-                            Extrair PDF
-                          </button>
+                          <button type="button" className="text-button" onClick={() => extractExistingBulletinPdf(item)} title="Extrair PDF para a base sem alterar o anúncio">Extrair PDF</button>
                           <button className="row-menu" title="Apagar anúncio" onClick={() => removeBulletin(item.id)}><Icon name="trash" size={16} /></button>
                         </div>
                       </td>
@@ -843,6 +880,30 @@ function App() {
                 {!filteredHistory.length && <div className="empty-state">Nenhum anúncio encontrado.</div>}
               </div>
             </section>
+            {basePdfs.length > 0 && (
+              <section className="panel table-panel" style={{ marginTop: 14 }}>
+                <div className="history-toolbar">
+                  <div><h2>PDFs guardados na base</h2><p>Arquivos PDF originais importados sem alteração nos anúncios</p></div>
+                </div>
+                <div className="table-wrap">
+                  <table>
+                    <thead><tr><th>Arquivo</th><th>Salvo em</th><th>Ações</th></tr></thead>
+                    <tbody>{basePdfs.map((pdf) => (
+                      <tr key={pdf.id}>
+                        <td><div className="client-cell"><span className="table-file-icon"><Icon name="file" size={16} /></span><span className="table-title"><strong>{pdf.pdf_name}</strong></span></div></td>
+                        <td>{pdf.extraido_em}</td>
+                        <td>
+                          <div className="table-actions">
+                            <button type="button" className="text-button" onClick={() => openPdfAttachment(pdf.pdf_path)}>Abrir PDF</button>
+                            <button type="button" className="row-menu" title="Remover da lista" onClick={() => setBasePdfs((current) => current.filter((item) => item.id !== pdf.id))}><Icon name="trash" size={16} /></button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}</tbody>
+                  </table>
+                </div>
+              </section>
+            )}
           </div>
         )}
 
@@ -899,3 +960,4 @@ function App() {
 }
 
 export default App
+```[cite: 11]
