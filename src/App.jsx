@@ -259,6 +259,8 @@ function App() {
   const [saveStatus, setSaveStatus] = useState('Preencha um anúncio para salvar automaticamente')
   const [historyFilter, setHistoryFilter] = useState('')
   const [previewEditing, setPreviewEditing] = useState(false)
+  const skipDraftHistorySyncRef = useRef(false)
+  const pendingPrintAfterRenderRef = useRef(false)
   const importBackupRef = useRef(null)
   const importBasePdfRef = useRef(null)
 
@@ -292,6 +294,15 @@ function App() {
   useEffect(() => {
     localStorage.setItem(BASE_PDFS_KEY, JSON.stringify(basePdfs))
   }, [basePdfs])
+
+  useEffect(() => {
+    if (!pendingPrintAfterRenderRef.current) return
+    pendingPrintAfterRenderRef.current = false
+    const timer = window.setTimeout(() => {
+      window.print()
+    }, 120)
+    return () => window.clearTimeout(timer)
+  }, [draft])
 
   useEffect(() => {
     if (!supabase || !authUser) return undefined
@@ -368,6 +379,10 @@ function App() {
   }, [authUser?.id, cloudReady, history, draft, needs, needsHeader, basePdfs])
 
   useEffect(() => {
+    if (skipDraftHistorySyncRef.current) {
+      skipDraftHistorySyncRef.current = false
+      return undefined
+    }
     const ready = draft.anuncios.filter((item) => item.titulo.trim() || item.corpo.trim())
     if (!ready.length || ready.some((item) => !item.titulo.trim() || !item.corpo.trim())) {
       setSaveStatus(ready.length
@@ -490,7 +505,10 @@ function App() {
     const item = history.find((entry) => entry.id === id)
     if (!item || !window.confirm(`Apagar do histórico "${bulletinLabel(item)}"?`)) return
     setHistory((current) => current.filter((entry) => entry.id !== id))
-    if (draft.id === id) setDraft(newBulletin())
+    if (draft.id === id) {
+      skipDraftHistorySyncRef.current = true
+      setDraft(newBulletin())
+    }
     setToast('Anúncio removido do histórico.')
   }
 
@@ -558,6 +576,22 @@ function App() {
   function sendDraftToBaseAndExit() {
     const attached = (draft.anuncios || []).find((announcement) => announcement.pdf_path)
     const pdfName = attached?.pdf_name || buildBulletinPdfName(draft)
+    const snapshot = {
+      id: draft.id,
+      titulo_geral: draft.titulo_geral,
+      subtitulo: draft.subtitulo,
+      data: draft.data,
+      oracao_inicial: draft.oracao_inicial,
+      oracao_final: draft.oracao_final,
+      assuntos: draft.assuntos,
+      anuncios: (draft.anuncios || []).map((item) => ({
+        titulo: item.titulo,
+        corpo: item.corpo,
+        negrito_spans: item.negrito_spans || [],
+        ...(item.pdf_path ? { pdf_path: item.pdf_path, pdf_name: item.pdf_name } : {}),
+      })),
+    }
+
     const entry = {
       id: newId(),
       bulletin_id: draft.id,
@@ -565,12 +599,20 @@ function App() {
       bulletin_date: draft.data || '',
       pdf_path: attached?.pdf_path || null,
       pdf_name: pdfName,
+      bulletin_snapshot: snapshot,
       extraido_em: new Date().toLocaleString('pt-BR'),
     }
-    setBasePdfs((current) => [entry, ...current.filter((row) => row.pdf_name !== pdfName || row.pdf_path !== entry.pdf_path)])
+
+    setBasePdfs((current) => [
+      entry,
+      ...current.filter((row) => row.bulletin_id !== draft.id && (row.pdf_name !== pdfName || row.pdf_path !== entry.pdf_path)),
+    ])
+    setHistory((current) => current.filter((item) => item.id !== draft.id))
+    skipDraftHistorySyncRef.current = true
+    setDraft(newBulletin())
     setPostPdfPrompt(false)
     setActivePage('Histórico')
-    setToast(`"${pdfName}" enviado para PDFs guardados na base.`)
+    setToast(`"${pdfName}" movido para PDFs guardados na base.`)
   }
 
   async function importPdfToBase(event) {
@@ -657,9 +699,24 @@ function App() {
     }
   }
 
-  async function openPdfAttachment(path) {
+  async function openPdfAttachment(path, record = null) {
     if (!path) {
-      setToast('Este registro foi salvo pela impressão do navegador (sem arquivo anexado na nuvem).')
+      const snapshot = record?.bulletin_snapshot || history.find((item) => item.id === record?.bulletin_id)
+      if (snapshot) {
+        skipDraftHistorySyncRef.current = true
+        setDraft({
+          ...snapshot,
+          anuncios: (snapshot.anuncios || []).map((announcement) => ({
+            ...announcement,
+            id: newId(),
+            negrito_spans: announcement.negrito_spans || [],
+          })),
+        })
+        pendingPrintAfterRenderRef.current = true
+        setToast('Abrindo visualização de impressão do boletim salvo.')
+        return
+      }
+      setToast('Este registro antigo não possui arquivo na nuvem nem conteúdo salvo para impressão.')
       return
     }
     if (!supabase || !authUser) {
@@ -992,7 +1049,7 @@ function App() {
                         <td>{pdf.extraido_em}</td>
                         <td>
                           <div className="table-actions">
-                            <button type="button" className="text-button" onClick={() => openPdfAttachment(pdf.pdf_path)}>Abrir PDF</button>
+                            <button type="button" className="text-button" onClick={() => openPdfAttachment(pdf.pdf_path, pdf)}>Abrir PDF</button>
                             <button type="button" className="row-menu" title="Remover da lista" onClick={() => setBasePdfs((current) => current.filter((item) => item.id !== pdf.id))}><Icon name="trash" size={16} /></button>
                           </div>
                         </td>
