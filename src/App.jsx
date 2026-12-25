@@ -8,6 +8,7 @@ const STORAGE_KEY = 'gerador-anuncios-historico-v1'
 const DRAFT_KEY = 'gerador-anuncios-rascunho-v1'
 const NEEDS_KEY = 'gerador-anuncios-necessidades-v1'
 const NEEDS_HEADER_KEY = 'gerador-anuncios-cabecalho-necessidades-v1'
+const BASE_PDFS_KEY = 'gerador-anuncios-base-pdfs-v1'
 
 const defaultNeeds = [
   { texto: 'Prepare sua mochila de emergência', feito: false },
@@ -194,6 +195,7 @@ function App() {
   const [activePage, setActivePage] = useState('Visão geral')
   const [needs, setNeeds] = useState(() => getStoredJson(NEEDS_KEY, defaultNeeds))
   const [needsHeader, setNeedsHeader] = useState(() => localStorage.getItem(NEEDS_HEADER_KEY) ?? '*Necessidades locais*')
+  const [basePdfs, setBasePdfs] = useState(() => getStoredJson(BASE_PDFS_KEY, []))
   const [authUser, setAuthUser] = useState(null)
   const [authReady, setAuthReady] = useState(!supabase)
   const [authMode, setAuthMode] = useState('login')
@@ -239,6 +241,10 @@ function App() {
   }, [needsHeader])
 
   useEffect(() => {
+    localStorage.setItem(BASE_PDFS_KEY, JSON.stringify(basePdfs))
+  }, [basePdfs])
+
+  useEffect(() => {
     if (!supabase || !authUser) return undefined
     let current = true
     setCloudReady(false)
@@ -264,13 +270,14 @@ function App() {
         setDraft(remote.draft)
         setNeeds(remote.needs)
         setNeedsHeader(remote.needsHeader ?? '*Necessidades locais*')
+        setBasePdfs(Array.isArray(remote.basePdfs) ? remote.basePdfs : [])
       } else {
         const { error: saveError } = await withTimeout(
           supabase
             .from('congregation_workspaces')
             .upsert({
               user_id: authUser.id,
-              state: { history, draft, needs, needsHeader },
+              state: { history, draft, needs, needsHeader, basePdfs },
               updated_at: new Date().toISOString(),
             }),
         )
@@ -298,7 +305,7 @@ function App() {
           .from('congregation_workspaces')
           .upsert({
             user_id: authUser.id,
-            state: { history, draft, needs, needsHeader },
+            state: { history, draft, needs, needsHeader, basePdfs },
             updated_at: new Date().toISOString(),
           }),
       )
@@ -309,7 +316,7 @@ function App() {
       setCloudStatus(`Sincronizado às ${new Date().toLocaleTimeString('pt-BR')}`)
     }, 700)
     return () => window.clearTimeout(timer)
-  }, [authUser?.id, cloudReady, history, draft, needs, needsHeader])
+  }, [authUser?.id, cloudReady, history, draft, needs, needsHeader, basePdfs])
 
   useEffect(() => {
     const ready = draft.anuncios.filter((item) => item.titulo.trim() || item.corpo.trim())
@@ -422,6 +429,67 @@ function App() {
     setHistory((current) => current.filter((entry) => entry.id !== id))
     if (draft.id === id) setDraft(newBulletin())
     setToast('Anúncio removido do histórico.')
+  }
+
+  async function extractExistingBulletinPdf(item) {
+    const attached = (item.anuncios || []).find((announcement) => announcement.pdf_path)
+
+    if (!attached?.pdf_path) {
+      setToast('Este anúncio não tem PDF original anexado para extrair.')
+      return
+    }
+
+    if (!supabase || !authUser) {
+      setToast('Entre na conta sincronizada para extrair o PDF da base.')
+      return
+    }
+
+    const { data, error } = await supabase.storage
+      .from('bulletin-pdfs')
+      .createSignedUrl(attached.pdf_path, 300)
+
+    if (error) {
+      setToast(`Não foi possível extrair o PDF: ${error.message}`)
+      return
+    }
+
+    const fileName = attached.pdf_name || `anuncio-${item.data || item.id}.pdf`
+    const entry = {
+      id: newId(),
+      bulletin_id: item.id,
+      bulletin_title: item.titulo_geral || 'Anúncios',
+      bulletin_date: item.data || '',
+      pdf_path: attached.pdf_path,
+      pdf_name: fileName,
+      extraido_em: new Date().toLocaleString('pt-BR'),
+    }
+
+    setBasePdfs((current) => {
+      const exists = current.some(
+        (row) => row.bulletin_id === item.id && row.pdf_path === attached.pdf_path,
+      )
+      return exists ? current : [entry, ...current]
+    })
+
+    try {
+      const response = await fetch(data.signedUrl)
+      if (!response.ok) throw new Error('Falha ao baixar o ficheiro.')
+      const blob = await response.blob()
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = fileName
+      link.click()
+      URL.revokeObjectURL(url)
+      setToast('PDF extraído e guardado na base sem alterar o anúncio.')
+    } catch {
+      const link = document.createElement('a')
+      link.href = data.signedUrl
+      link.target = '_blank'
+      link.rel = 'noopener noreferrer'
+      link.click()
+      setToast('PDF aberto para extração; registo mantido na base sem alterar o anúncio.')
+    }
   }
 
   async function extractText(event, item) {
@@ -755,7 +823,20 @@ function App() {
                     <tr key={item.id}>
                       <td><button className="client-cell" onClick={() => openBulletin(item)}><span className="table-file-icon"><Icon name="file" size={16} /></span><span className="table-title"><strong>{item.titulo_geral || 'Anúncios'}</strong><small>{item.subtitulo || 'Sem subtítulo'}</small></span></button></td>
                       <td>{formatDate(item.data)}</td><td>{item.anuncios?.length || 0}</td><td>{item.atualizado_em || 'Importado do histórico'}</td>
-                      <td><div className="table-actions"><button className="text-button" onClick={() => openBulletin(item)}>Abrir</button><button className="row-menu" title="Apagar anúncio" onClick={() => removeBulletin(item.id)}><Icon name="trash" size={16} /></button></div></td>
+                      <td>
+                        <div className="table-actions">
+                          <button className="text-button" onClick={() => openBulletin(item)}>Abrir</button>
+                          <button
+                            type="button"
+                            className="text-button"
+                            onClick={() => extractExistingBulletinPdf(item)}
+                            title="Extrair PDF para a base sem alterar o anúncio"
+                          >
+                            Extrair PDF
+                          </button>
+                          <button className="row-menu" title="Apagar anúncio" onClick={() => removeBulletin(item.id)}><Icon name="trash" size={16} /></button>
+                        </div>
+                      </td>
                     </tr>
                   ))}</tbody>
                 </table>
