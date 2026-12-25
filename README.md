@@ -16,6 +16,7 @@ Aplicação web para criar e sincronizar anúncios da Congregação Alfredo Chav
 - Edição das necessidades locais e cópia formatada para WhatsApp.
 - Importação e exportação de backup do histórico em JSON.
 - Importação de PDF original privado com cópia editável do texto extraído, além de TXT, MD, CSV e JSON.
+- No histórico, PDFs de anúncios existentes podem ser extraídos e arquivados separadamente, sem alterar o anúncio; o arquivo e o texto são sincronizados na conta.
 - Sincronização privada entre dispositivos com conta Supabase.
 
 ## Ativar sincronização entre dispositivos
