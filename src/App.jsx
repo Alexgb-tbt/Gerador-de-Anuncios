@@ -91,7 +91,7 @@ function formatDate(dateString) {
 
 function parseDateTimestamp(text) {
   if (!text || typeof text !== 'string') return 0
-  const brMatch = text.match(/(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})/)
+  const brMatch = text.match(/(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})/)
   if (brMatch) {
     const day = Number(brMatch[1])
     const month = Number(brMatch[2]) - 1
@@ -100,7 +100,7 @@ function parseDateTimestamp(text) {
     const ts = new Date(year, month, day).getTime()
     if (!Number.isNaN(ts)) return ts
   }
-  const isoMatch = text.match(/(\d{4})[/-](\d{1,2})[/-](\d{1,2})/)
+  const isoMatch = text.match(/(\d{4})[./-](\d{1,2})[./-](\d{1,2})/)
   if (isoMatch) {
     const ts = new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3])).getTime()
     if (!Number.isNaN(ts)) return ts
@@ -121,8 +121,8 @@ function bulletinSortTimestamp(item) {
 
 function basePdfSortTimestamp(pdf) {
   return (
-    parseDateTimestamp(pdf?.bulletin_date) ||
     parseDateTimestamp(pdf?.pdf_name) ||
+    parseDateTimestamp(pdf?.bulletin_date) ||
     parseDateTimestamp(pdf?.bulletin_title) ||
     0
   )
@@ -244,9 +244,11 @@ function App() {
   const [needsHeader, setNeedsHeader] = useState(() => localStorage.getItem(NEEDS_HEADER_KEY) ?? '*Necessidades locais*')
   const [basePdfs, setBasePdfs] = useState(() => getStoredJson(BASE_PDFS_KEY, []))
   const [basePdfsCollapsed, setBasePdfsCollapsed] = useState(false)
-  const [previewPdfRecord, setPreviewPdfRecord] = useState(null)
+  const [previewPdfId, setPreviewPdfId] = useState(null)
   const [previewPdfUrl, setPreviewPdfUrl] = useState('')
   const [previewPdfLoading, setPreviewPdfLoading] = useState(false)
+  const [previewBaseEditing, setPreviewBaseEditing] = useState(false)
+  const [isWidePreview, setIsWidePreview] = useState(() => typeof window !== 'undefined' ? window.innerWidth >= 1100 : true)
   const [authUser, setAuthUser] = useState(null)
   const [authReady, setAuthReady] = useState(!supabase)
   const [authMode, setAuthMode] = useState('login')
@@ -267,6 +269,12 @@ function App() {
   const pendingPrintAfterRenderRef = useRef(false)
   const importBackupRef = useRef(null)
   const importBasePdfRef = useRef(null)
+
+  useEffect(() => {
+    const onResize = () => setIsWidePreview(window.innerWidth >= 1100)
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
 
   useEffect(() => {
     if (!supabase) return undefined
@@ -435,10 +443,18 @@ function App() {
   )), [sortedHistory, historyFilter])
 
   const sortedBasePdfs = useMemo(() => [...basePdfs].sort((a, b) => {
-    const diff = basePdfSortTimestamp(b) - basePdfSortTimestamp(a)
-    if (diff !== 0) return diff
-    return (a.pdf_name || '').localeCompare(b.pdf_name || '', 'pt-BR')
+    const tsA = basePdfSortTimestamp(a)
+    const tsB = basePdfSortTimestamp(b)
+    if (tsA && tsB && tsB !== tsA) return tsB - tsA
+    if (tsA && !tsB) return -1
+    if (!tsA && tsB) return 1
+    return (b.pdf_name || '').localeCompare(a.pdf_name || '', 'pt-BR', { sensitivity: 'base' })
   }), [basePdfs])
+
+  const previewPdfRecord = useMemo(
+    () => basePdfs.find((item) => item.id === previewPdfId) || null,
+    [basePdfs, previewPdfId],
+  )
 
   const totalAnnouncements = history.reduce((total, record) => total + (record.anuncios?.length || 0), 0)
   const completedNeeds = needs.filter((item) => item.feito).length
@@ -706,14 +722,16 @@ function App() {
   }
 
   async function openPdfPreview(pdf) {
-    if (previewPdfRecord?.id === pdf.id) {
-      setPreviewPdfRecord(null)
+    if (previewPdfId === pdf.id) {
+      setPreviewPdfId(null)
       setPreviewPdfUrl('')
+      setPreviewBaseEditing(false)
       return
     }
 
-    setPreviewPdfRecord(pdf)
+    setPreviewPdfId(pdf.id)
     setPreviewPdfUrl('')
+    setPreviewBaseEditing(false)
 
     if (!pdf.pdf_path) return
 
@@ -735,21 +753,53 @@ function App() {
     setPreviewPdfUrl(data.signedUrl)
   }
 
+  function updateBaseSnapshot(pdfId, patch) {
+    setBasePdfs((current) => current.map((row) => {
+      if (row.id !== pdfId || !row.bulletin_snapshot) return row
+      const nextSnapshot = { ...row.bulletin_snapshot, ...patch }
+      return {
+        ...row,
+        bulletin_title: nextSnapshot.titulo_geral || row.bulletin_title,
+        bulletin_date: nextSnapshot.data || row.bulletin_date,
+        bulletin_snapshot: nextSnapshot,
+        extraido_em: new Date().toLocaleString('pt-BR'),
+      }
+    }))
+  }
+
+  function updateBaseSnapshotAnnouncement(pdfId, index, patch) {
+    setBasePdfs((current) => current.map((row) => {
+      if (row.id !== pdfId || !row.bulletin_snapshot) return row
+      const list = [...(row.bulletin_snapshot.anuncios || [])]
+      list[index] = { ...(list[index] || {}), ...patch }
+      return {
+        ...row,
+        bulletin_snapshot: { ...row.bulletin_snapshot, anuncios: list },
+        extraido_em: new Date().toLocaleString('pt-BR'),
+      }
+    }))
+  }
+
+  function printSnapshot(snapshot) {
+    if (!snapshot) return
+    skipDraftHistorySyncRef.current = true
+    setDraft({
+      ...snapshot,
+      anuncios: (snapshot.anuncios || []).map((announcement) => ({
+        ...announcement,
+        id: newId(),
+        negrito_spans: announcement.negrito_spans || [],
+      })),
+    })
+    pendingPrintAfterRenderRef.current = true
+    setToast('Abrindo visualização de impressão do boletim.')
+  }
+
   async function openPdfAttachment(path, record = null) {
     if (!path) {
       const snapshot = record?.bulletin_snapshot || history.find((item) => item.id === record?.bulletin_id)
       if (snapshot) {
-        skipDraftHistorySyncRef.current = true
-        setDraft({
-          ...snapshot,
-          anuncios: (snapshot.anuncios || []).map((announcement) => ({
-            ...announcement,
-            id: newId(),
-            negrito_spans: announcement.negrito_spans || [],
-          })),
-        })
-        pendingPrintAfterRenderRef.current = true
-        setToast('Abrindo visualização de impressão do boletim salvo.')
+        printSnapshot(snapshot)
         return
       }
       setToast('Este registro antigo não possui arquivo na nuvem nem conteúdo salvo para impressão.')
@@ -1074,7 +1124,7 @@ function App() {
             {sortedBasePdfs.length > 0 && (
               <section className="panel table-panel" style={{ marginTop: 14 }}>
                 <div className="history-toolbar">
-                  <div><h2>PDFs guardados na base</h2><p>Ordenados pela data da descrição / nome do PDF</p></div>
+                  <div><h2>PDFs guardados na base</h2><p>Ordenados pela data descrita no nome do PDF (mais nova no topo)</p></div>
                   <div className="history-actions">
                     <button
                       type="button"
@@ -1083,8 +1133,9 @@ function App() {
                         setBasePdfsCollapsed((prev) => {
                           const next = !prev
                           if (next) {
-                            setPreviewPdfRecord(null)
+                            setPreviewPdfId(null)
                             setPreviewPdfUrl('')
+                            setPreviewBaseEditing(false)
                           }
                           return next
                         })
@@ -1095,7 +1146,14 @@ function App() {
                   </div>
                 </div>
                 {!basePdfsCollapsed && (
-                  <>
+                  <div
+                    style={previewPdfRecord ? {
+                      display: 'grid',
+                      gridTemplateColumns: isWidePreview ? 'minmax(0, 1fr) minmax(380px, 480px)' : 'minmax(0, 1fr)',
+                      gap: 16,
+                      alignItems: 'start',
+                    } : undefined}
+                  >
                     <div className="table-wrap">
                       <table>
                         <thead><tr><th>Arquivo</th><th>Salvo em</th><th>Ações</th></tr></thead>
@@ -1107,16 +1165,17 @@ function App() {
                               <div className="table-actions">
                                 <button type="button" className="text-button" onClick={() => openPdfAttachment(pdf.pdf_path, pdf)}>Abrir PDF</button>
                                 <button type="button" className="text-button" onClick={() => openPdfPreview(pdf)}>
-                                  {previewPdfRecord?.id === pdf.id ? 'Fechar prévia' : 'Prévia'}
+                                  {previewPdfId === pdf.id ? 'Fechar prévia' : 'Prévia'}
                                 </button>
                                 <button
                                   type="button"
                                   className="row-menu"
                                   title="Remover da lista"
                                   onClick={() => {
-                                    if (previewPdfRecord?.id === pdf.id) {
-                                      setPreviewPdfRecord(null)
+                                    if (previewPdfId === pdf.id) {
+                                      setPreviewPdfId(null)
                                       setPreviewPdfUrl('')
+                                      setPreviewBaseEditing(false)
                                     }
                                     setBasePdfs((current) => current.filter((item) => item.id !== pdf.id))
                                   }}
@@ -1130,13 +1189,31 @@ function App() {
                       </table>
                     </div>
                     {previewPdfRecord && (
-                      <div className="panel" style={{ marginTop: 14, padding: 18 }}>
-                        <div className="panel-header" style={{ marginBottom: 12 }}>
+                      <aside className="panel" style={{ padding: 18, maxHeight: '76vh', overflowY: 'auto' }}>
+                        <div className="panel-header" style={{ marginBottom: 12, gap: 10, flexWrap: 'wrap' }}>
                           <div>
                             <h3>Prévia: {previewPdfRecord.pdf_name}</h3>
                             <p>Salvo em {previewPdfRecord.extraido_em}</p>
                           </div>
-                          <div style={{ display: 'flex', gap: 8 }}>
+                          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                            {previewPdfRecord.bulletin_snapshot && (
+                              <button
+                                type="button"
+                                className="secondary-button"
+                                onClick={() => setPreviewBaseEditing((editing) => !editing)}
+                              >
+                                {previewBaseEditing ? 'Concluir edição' : 'Editar'}
+                              </button>
+                            )}
+                            {previewPdfRecord.bulletin_snapshot && (
+                              <button
+                                type="button"
+                                className="secondary-button"
+                                onClick={() => printSnapshot(previewPdfRecord.bulletin_snapshot)}
+                              >
+                                Imprimir / PDF
+                              </button>
+                            )}
                             <button type="button" className="secondary-button" onClick={() => openPdfAttachment(previewPdfRecord.pdf_path, previewPdfRecord)}>
                               Abrir PDF
                             </button>
@@ -1144,11 +1221,12 @@ function App() {
                               type="button"
                               className="secondary-button"
                               onClick={() => {
-                                setPreviewPdfRecord(null)
+                                setPreviewPdfId(null)
                                 setPreviewPdfUrl('')
+                                setPreviewBaseEditing(false)
                               }}
                             >
-                              Recolher prévia
+                              Fechar
                             </button>
                           </div>
                         </div>
@@ -1162,29 +1240,45 @@ function App() {
                           />
                         ) : previewPdfRecord.bulletin_snapshot ? (
                           <article className="bulletin-preview" style={{ maxWidth: '100%' }}>
-                            <h2>{previewPdfRecord.bulletin_snapshot.titulo_geral || 'Anúncios'}</h2>
-                            {previewPdfRecord.bulletin_snapshot.subtitulo && <h3>{previewPdfRecord.bulletin_snapshot.subtitulo}</h3>}
-                            {previewPdfRecord.bulletin_snapshot.data && <div className="preview-date">{previewPdfRecord.bulletin_snapshot.data}</div>}
-                            {previewPdfRecord.bulletin_snapshot.oracao_inicial && (
-                              <p className="preview-prayer"><strong>Oração inicial:</strong> {previewPdfRecord.bulletin_snapshot.oracao_inicial}</p>
+                            <h2>{previewBaseEditing
+                              ? <input className="preview-edit-field preview-edit-main-title" aria-label="Título geral" value={previewPdfRecord.bulletin_snapshot.titulo_geral || ''} onChange={(event) => updateBaseSnapshot(previewPdfRecord.id, { titulo_geral: event.target.value })} />
+                              : previewPdfRecord.bulletin_snapshot.titulo_geral || 'Anúncios'}</h2>
+                            {(previewBaseEditing || previewPdfRecord.bulletin_snapshot.subtitulo) && (previewBaseEditing
+                              ? <h3><input className="preview-edit-field preview-edit-subtitle" aria-label="Subtítulo" value={previewPdfRecord.bulletin_snapshot.subtitulo || ''} onChange={(event) => updateBaseSnapshot(previewPdfRecord.id, { subtitulo: event.target.value })} /></h3>
+                              : <h3>{previewPdfRecord.bulletin_snapshot.subtitulo}</h3>)}
+                            {(previewBaseEditing || previewPdfRecord.bulletin_snapshot.data) && (previewBaseEditing
+                              ? <div className="preview-date"><input className="preview-edit-field preview-edit-date" aria-label="Data" value={previewPdfRecord.bulletin_snapshot.data || ''} onChange={(event) => updateBaseSnapshot(previewPdfRecord.id, { data: event.target.value })} /></div>
+                              : <div className="preview-date">{previewPdfRecord.bulletin_snapshot.data}</div>)}
+                            {(previewBaseEditing || previewPdfRecord.bulletin_snapshot.oracao_inicial) && (
+                              <p className="preview-prayer"><strong>Oração inicial:</strong> {previewBaseEditing
+                                ? <input className="preview-edit-field preview-edit-inline" aria-label="Oração inicial" value={previewPdfRecord.bulletin_snapshot.oracao_inicial || ''} onChange={(event) => updateBaseSnapshot(previewPdfRecord.id, { oracao_inicial: event.target.value })} />
+                                : previewPdfRecord.bulletin_snapshot.oracao_inicial}</p>
                             )}
-                            {previewPdfRecord.bulletin_snapshot.oracao_final && (
-                              <p className="preview-prayer"><strong>Oração final:</strong> {previewPdfRecord.bulletin_snapshot.oracao_final}</p>
+                            {(previewBaseEditing || previewPdfRecord.bulletin_snapshot.oracao_final) && (
+                              <p className="preview-prayer"><strong>Oração final:</strong> {previewBaseEditing
+                                ? <input className="preview-edit-field preview-edit-inline" aria-label="Oração final" value={previewPdfRecord.bulletin_snapshot.oracao_final || ''} onChange={(event) => updateBaseSnapshot(previewPdfRecord.id, { oracao_final: event.target.value })} />
+                                : previewPdfRecord.bulletin_snapshot.oracao_final}</p>
                             )}
-                            {previewPdfRecord.bulletin_snapshot.assuntos && <h4>{previewPdfRecord.bulletin_snapshot.assuntos}</h4>}
+                            {(previewBaseEditing || previewPdfRecord.bulletin_snapshot.assuntos) && (previewBaseEditing
+                              ? <h4><input className="preview-edit-field preview-edit-subjects" aria-label="Assuntos" value={previewPdfRecord.bulletin_snapshot.assuntos || ''} onChange={(event) => updateBaseSnapshot(previewPdfRecord.id, { assuntos: event.target.value })} /></h4>
+                              : <h4>{previewPdfRecord.bulletin_snapshot.assuntos}</h4>)}
                             {(previewPdfRecord.bulletin_snapshot.anuncios || []).map((item, idx) => (
                               <section className="preview-announcement" key={idx}>
-                                <h5>{idx + 1}) {item.titulo || '(Sem título)'}</h5>
-                                <p><FormattedText text={item.corpo || ''} spans={item.negrito_spans || []} /></p>
+                                <h5>{previewBaseEditing
+                                  ? <label className="preview-announcement-title"><span>{idx + 1})</span><input className="preview-edit-field" aria-label={`Título do anúncio ${idx + 1}`} value={item.titulo || ''} onChange={(event) => updateBaseSnapshotAnnouncement(previewPdfRecord.id, idx, { titulo: event.target.value })} placeholder="Título do anúncio" /></label>
+                                  : `${idx + 1}) ${item.titulo || '(Sem título)'}`}</h5>
+                                {previewBaseEditing
+                                  ? <textarea className="preview-edit-field preview-edit-body" aria-label={`Texto do anúncio ${idx + 1}`} rows="5" value={item.corpo || ''} onChange={(event) => updateBaseSnapshotAnnouncement(previewPdfRecord.id, idx, { corpo: event.target.value })} placeholder="Texto do anúncio..." />
+                                  : <p><FormattedText text={item.corpo || ''} spans={item.negrito_spans || []} /></p>}
                               </section>
                             ))}
                           </article>
                         ) : (
                           <p className="empty-state">Este registro antigo não possui arquivo na nuvem nem conteúdo salvo para prévia.</p>
                         )}
-                      </div>
+                      </aside>
                     )}
-                  </>
+                  </div>
                 )}
               </section>
             )}
