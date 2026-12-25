@@ -89,6 +89,53 @@ function formatDate(dateString) {
   return dateString
 }
 
+function parseDateTimestamp(text) {
+  if (!text || typeof text !== 'string') return 0
+  const brMatch = text.match(/(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})/)
+  if (brMatch) {
+    const day = Number(brMatch[1])
+    const month = Number(brMatch[2]) - 1
+    const rawYear = Number(brMatch[3])
+    const year = rawYear < 100 ? 2000 + rawYear : rawYear
+    const ts = new Date(year, month, day).getTime()
+    if (!Number.isNaN(ts)) return ts
+  }
+  const isoMatch = text.match(/(\d{4})[/-](\d{1,2})[/-](\d{1,2})/)
+  if (isoMatch) {
+    const ts = new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3])).getTime()
+    if (!Number.isNaN(ts)) return ts
+  }
+  return 0
+}
+
+function bulletinSortTimestamp(item) {
+  const fromField = parseDateTimestamp(item?.data)
+  if (fromField) return fromField
+  const fromHeader = parseDateTimestamp(`${item?.titulo_geral || ''} ${item?.subtitulo || ''}`)
+  if (fromHeader) return fromHeader
+  const fromAnnouncements = (item?.anuncios || [])
+    .map((a) => parseDateTimestamp(`${a?.titulo || ''} ${a?.corpo || ''} ${a?.pdf_name || ''}`))
+    .find((ts) => ts > 0)
+  return fromAnnouncements || 0
+}
+
+function basePdfSortTimestamp(pdf) {
+  return (
+    parseDateTimestamp(pdf?.bulletin_date) ||
+    parseDateTimestamp(pdf?.pdf_name) ||
+    parseDateTimestamp(pdf?.bulletin_title) ||
+    0
+  )
+}
+
+function buildBulletinPdfName(bulletin) {
+  const baseTitle = (bulletin?.titulo_geral || 'Anuncios').trim()
+  const sub = bulletin?.subtitulo?.trim() ? ` - ${bulletin.subtitulo.trim()}` : ''
+  const datePart = bulletin?.data?.trim() ? ` (${bulletin.data.trim().replace(/\//g, '-')})` : ''
+  const raw = `${baseTitle}${sub}${datePart}.pdf`
+  return raw.replace(/[\\/:*?"<>|]+/g, '-').replace(/\s+/g, ' ').trim()
+}
+
 function mergeSpan(spans, start, end) {
   const sorted = [...spans, [start, end]].sort((a, b) => a[0] - b[0])
   return sorted.reduce((merged, current) => {
@@ -208,6 +255,7 @@ function App() {
   const [cloudStatus, setCloudStatus] = useState(supabase ? 'Conectando à nuvem...' : 'Somente neste navegador')
   const [cloudRetry, setCloudRetry] = useState(0)
   const [toast, setToast] = useState('')
+  const [postPdfPrompt, setPostPdfPrompt] = useState(false)
   const [saveStatus, setSaveStatus] = useState('Preencha um anúncio para salvar automaticamente')
   const [historyFilter, setHistoryFilter] = useState('')
   const [previewEditing, setPreviewEditing] = useState(false)
@@ -357,13 +405,25 @@ function App() {
     return () => window.clearTimeout(timer)
   }, [toast])
 
-  const filteredHistory = useMemo(() => history.filter((item) => (
+  const sortedHistory = useMemo(() => [...history].sort((a, b) => {
+    const diff = bulletinSortTimestamp(b) - bulletinSortTimestamp(a)
+    if (diff !== 0) return diff
+    return buildBulletinPdfName(a).localeCompare(buildBulletinPdfName(b), 'pt-BR')
+  }), [history])
+
+  const filteredHistory = useMemo(() => sortedHistory.filter((item) => (
     `${item.titulo_geral} ${item.subtitulo || ''} ${item.data || ''}`.toLowerCase().includes(historyFilter.toLowerCase())
-  )), [history, historyFilter])
+  )), [sortedHistory, historyFilter])
+
+  const sortedBasePdfs = useMemo(() => [...basePdfs].sort((a, b) => {
+    const diff = basePdfSortTimestamp(b) - basePdfSortTimestamp(a)
+    if (diff !== 0) return diff
+    return (a.pdf_name || '').localeCompare(b.pdf_name || '', 'pt-BR')
+  }), [basePdfs])
 
   const totalAnnouncements = history.reduce((total, record) => total + (record.anuncios?.length || 0), 0)
   const completedNeeds = needs.filter((item) => item.feito).length
-  const recentHistory = history.slice(0, 4)
+  const recentHistory = sortedHistory.slice(0, 4)
 
   async function submitAuth(event) {
     event.preventDefault()
@@ -410,12 +470,14 @@ function App() {
   }
 
   function startNewBulletin() {
+    setPostPdfPrompt(false)
     setDraft(newBulletin())
     setSaveStatus('Novo anúncio — preencha os campos para salvar')
     setActivePage('Editor de anúncios')
   }
 
   function openBulletin(item) {
+    setPostPdfPrompt(false)
     setDraft({
       ...item,
       anuncios: (item.anuncios || []).map((announcement) => ({ ...announcement, id: newId(), negrito_spans: announcement.negrito_spans || [] })),
@@ -454,7 +516,7 @@ function App() {
       return
     }
 
-    const fileName = attached.pdf_name || `anuncio-${item.data || item.id}.pdf`
+    const fileName = attached.pdf_name || buildBulletinPdfName(item)
     const entry = {
       id: newId(),
       bulletin_id: item.id,
@@ -491,6 +553,24 @@ function App() {
       link.click()
       setToast('PDF aberto para extração; registo mantido na base sem alterar o anúncio.')
     }
+  }
+
+  function sendDraftToBaseAndExit() {
+    const attached = (draft.anuncios || []).find((announcement) => announcement.pdf_path)
+    const pdfName = attached?.pdf_name || buildBulletinPdfName(draft)
+    const entry = {
+      id: newId(),
+      bulletin_id: draft.id,
+      bulletin_title: draft.titulo_geral || 'Anúncios',
+      bulletin_date: draft.data || '',
+      pdf_path: attached?.pdf_path || null,
+      pdf_name: pdfName,
+      extraido_em: new Date().toLocaleString('pt-BR'),
+    }
+    setBasePdfs((current) => [entry, ...current.filter((row) => row.pdf_name !== pdfName || row.pdf_path !== entry.pdf_path)])
+    setPostPdfPrompt(false)
+    setActivePage('Histórico')
+    setToast(`"${pdfName}" enviado para PDFs guardados na base.`)
   }
 
   async function importPdfToBase(event) {
@@ -578,6 +658,10 @@ function App() {
   }
 
   async function openPdfAttachment(path) {
+    if (!path) {
+      setToast('Este registro foi salvo pela impressão do navegador (sem arquivo anexado na nuvem).')
+      return
+    }
     if (!supabase || !authUser) {
       setToast('Entre na conta para abrir o PDF original salvo na nuvem.')
       return
@@ -640,7 +724,7 @@ function App() {
   }
 
   function exportBackup() {
-    const content = JSON.stringify(history, null, 2)
+    const content = JSON.stringify(sortedHistory, null, 2)
     const url = URL.createObjectURL(new Blob([content], { type: 'application/json' }))
     const link = document.createElement('a')
     link.href = url
@@ -673,6 +757,7 @@ function App() {
       return
     }
     window.print()
+    setPostPdfPrompt(true)
   }
 
   const pageTitle = activePage === 'Visão geral' ? 'Visão geral' : activePage
@@ -712,7 +797,7 @@ function App() {
         <nav className="nav">
           <p className="nav-label">ESPAÇO DE TRABALHO</p>
           {navigation.map(([label, icon]) => (
-            <button key={label} className={activePage === label ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage(label)}>
+            <button key={label} className={activePage === label ? 'nav-item active' : 'nav-item'} onClick={() => { setPostPdfPrompt(false); setActivePage(label) }}>
               <Icon name={icon} /><span>{label}</span>
             </button>
           ))}
@@ -727,9 +812,22 @@ function App() {
           <div className="topbar-actions">
             {activePage === 'Editor de anúncios' && <span className="save-status">{saveStatus}</span>}
             {activePage === 'Editor de anúncios' && <button className="secondary-button" onClick={printBulletin}><Icon name="printer" size={16} /> Gerar PDF</button>}
+            {activePage === 'Editor de anúncios' && <button className="secondary-button" onClick={sendDraftToBaseAndExit}>Guardar na base e sair</button>}
             <button className="primary-button" onClick={startNewBulletin}><Icon name="plus" size={17} /> Novo anúncio</button>
           </div>
         </header>
+        {activePage === 'Editor de anúncios' && postPdfPrompt && (
+          <div className="cloud-setup-notice" role="status" style={{ margin: '14px 34px 0', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+            <div>
+              <strong>PDF gerado ({buildBulletinPdfName(draft)}).</strong>
+              <span> Deseja levar para PDFs guardados na base e sair do editor?</span>
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button type="button" className="primary-button" onClick={sendDraftToBaseAndExit}>Levar para base e sair</button>
+              <button type="button" className="secondary-button" onClick={() => setPostPdfPrompt(false)}>Continuar editando</button>
+            </div>
+          </div>
+        )}
         {cloudStatus.startsWith('Falha na sincronização:') && (
           <div className="cloud-error-banner" role="alert">
             <span>{cloudStatus}. Suas alterações continuam salvas neste navegador.</span>
@@ -749,7 +847,7 @@ function App() {
               <article className="stat-card"><div className="stat-icon blue"><Icon name="file" /></div><div><span>Anúncios salvos</span><strong>{history.length}</strong><small>No histórico local</small></div></article>
               <article className="stat-card"><div className="stat-icon green"><Icon name="edit" /></div><div><span>Anúncios registrados</span><strong>{totalAnnouncements}</strong><small>Em todas as listas</small></div></article>
               <article className="stat-card"><div className="stat-icon violet"><Icon name="check" /></div><div><span>Temas concluídos</span><strong>{completedNeeds}<small className="stat-total"> / {needs.length}</small></strong><small>Necessidades locais</small></div></article>
-              <article className="stat-card"><div className="stat-icon orange"><Icon name="clock" /></div><div><span>Anúncio mais recente</span><strong className="date-stat">{history[0]?.data || '—'}</strong><small>{history[0]?.titulo_geral || 'Ainda não há anúncios'}</small></div></article>
+              <article className="stat-card"><div className="stat-icon orange"><Icon name="clock" /></div><div><span>Anúncio mais recente</span><strong className="date-stat">{sortedHistory[0]?.data || '—'}</strong><small>{sortedHistory[0]?.titulo_geral || 'Ainda não há anúncios'}</small></div></article>
             </section>
             <div className="dashboard-grid">
               <section className="panel">
@@ -850,7 +948,7 @@ function App() {
           <div className="content">
             <section className="panel table-panel">
               <div className="history-toolbar">
-                <div><h2>Histórico de anúncios</h2><p>Anúncios salvos automaticamente neste navegador</p></div>
+                <div><h2>Histórico de anúncios</h2><p>Ordenado pela data dos anúncios e nome do PDF</p></div>
                 <div className="history-actions">
                   <div className="search-box"><Icon name="search" size={17} /><input value={historyFilter} onChange={(event) => setHistoryFilter(event.target.value)} placeholder="Buscar anúncios..." /></div>
                   <button className="secondary-button" onClick={exportBackup}><Icon name="download" size={16} /> Backup</button>
@@ -880,15 +978,15 @@ function App() {
                 {!filteredHistory.length && <div className="empty-state">Nenhum anúncio encontrado.</div>}
               </div>
             </section>
-            {basePdfs.length > 0 && (
+            {sortedBasePdfs.length > 0 && (
               <section className="panel table-panel" style={{ marginTop: 14 }}>
                 <div className="history-toolbar">
-                  <div><h2>PDFs guardados na base</h2><p>Arquivos PDF originais importados sem alteração nos anúncios</p></div>
+                  <div><h2>PDFs guardados na base</h2><p>Ordenados pela data da descrição / nome do PDF</p></div>
                 </div>
                 <div className="table-wrap">
                   <table>
                     <thead><tr><th>Arquivo</th><th>Salvo em</th><th>Ações</th></tr></thead>
-                    <tbody>{basePdfs.map((pdf) => (
+                    <tbody>{sortedBasePdfs.map((pdf) => (
                       <tr key={pdf.id}>
                         <td><div className="client-cell"><span className="table-file-icon"><Icon name="file" size={16} /></span><span className="table-title"><strong>{pdf.pdf_name}</strong></span></div></td>
                         <td>{pdf.extraido_em}</td>
