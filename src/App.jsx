@@ -1,10 +1,12 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import seedHistory from './data/historico_anuncios.json'
 import { extractPdfText } from './lib/pdf-text'
+import { appendPdfArchiveEntry, createPdfArchiveEntry, validatePdfArchiveFile } from './lib/pdf-archive'
 import { supabase } from './lib/supabase'
 import './App.css'
 
 const STORAGE_KEY = 'gerador-anuncios-historico-v1'
+const PDF_ARCHIVE_KEY = 'gerador-anuncios-pdfs-arquivados-v1'
 const DRAFT_KEY = 'gerador-anuncios-rascunho-v1'
 const NEEDS_KEY = 'gerador-anuncios-necessidades-v1'
 const NEEDS_HEADER_KEY = 'gerador-anuncios-cabecalho-necessidades-v1'
@@ -190,6 +192,10 @@ function AnnouncementCard({ item, index, canRemove, onChange, onRemove, onExtrac
 
 function App() {
   const [history, setHistory] = useState(() => getStoredJson(STORAGE_KEY, seedHistory))
+  const [pdfArchive, setPdfArchive] = useState(() => {
+    const stored = getStoredJson(PDF_ARCHIVE_KEY, [])
+    return Array.isArray(stored) ? stored : []
+  })
   const [draft, setDraft] = useState(() => getStoredJson(DRAFT_KEY, null) || newBulletin())
   const [activePage, setActivePage] = useState('Visão geral')
   const [needs, setNeeds] = useState(() => getStoredJson(NEEDS_KEY, defaultNeeds))
@@ -209,6 +215,7 @@ function App() {
   const [saveStatus, setSaveStatus] = useState('Preencha um anúncio para salvar automaticamente')
   const [historyFilter, setHistoryFilter] = useState('')
   const [previewEditing, setPreviewEditing] = useState(false)
+  const [archivingPdfId, setArchivingPdfId] = useState(null)
   const importBackupRef = useRef(null)
 
   useEffect(() => {
@@ -225,6 +232,10 @@ function App() {
   useEffect(() => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(history))
   }, [history])
+
+  useEffect(() => {
+    localStorage.setItem(PDF_ARCHIVE_KEY, JSON.stringify(pdfArchive))
+  }, [pdfArchive])
 
   useEffect(() => {
     localStorage.setItem(DRAFT_KEY, JSON.stringify(draft))
@@ -261,6 +272,7 @@ function App() {
         }
         if (!current) return
         setHistory(remote.history)
+        setPdfArchive(Array.isArray(remote.pdfArchive) ? remote.pdfArchive : [])
         setDraft(remote.draft)
         setNeeds(remote.needs)
         setNeedsHeader(remote.needsHeader ?? '*Necessidades locais*')
@@ -270,7 +282,7 @@ function App() {
             .from('congregation_workspaces')
             .upsert({
               user_id: authUser.id,
-              state: { history, draft, needs, needsHeader },
+              state: { history, pdfArchive, draft, needs, needsHeader },
               updated_at: new Date().toISOString(),
             }),
         )
@@ -298,7 +310,7 @@ function App() {
           .from('congregation_workspaces')
           .upsert({
             user_id: authUser.id,
-            state: { history, draft, needs, needsHeader },
+            state: { history, pdfArchive, draft, needs, needsHeader },
             updated_at: new Date().toISOString(),
           }),
       )
@@ -309,7 +321,7 @@ function App() {
       setCloudStatus(`Sincronizado às ${new Date().toLocaleTimeString('pt-BR')}`)
     }, 700)
     return () => window.clearTimeout(timer)
-  }, [authUser?.id, cloudReady, history, draft, needs, needsHeader])
+  }, [authUser?.id, cloudReady, history, pdfArchive, draft, needs, needsHeader])
 
   useEffect(() => {
     const ready = draft.anuncios.filter((item) => item.titulo.trim() || item.corpo.trim())
@@ -464,6 +476,46 @@ function App() {
         : `Texto importado de ${file.name}.`)
     } catch (error) {
       setToast(`Não foi possível ler o arquivo: ${error.message}`)
+    }
+  }
+
+  async function archiveBulletinPdf(event, bulletin) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+
+    try {
+      validatePdfArchiveFile(file)
+      if (!supabase || !authUser) {
+        setToast('Entre na conta sincronizada para guardar o PDF e o texto extraído na base.')
+        return
+      }
+
+      setArchivingPdfId(bulletin.id)
+      const text = await extractPdfText(file)
+      const id = newId()
+      const path = `${authUser.id}/archive/${id}.pdf`
+      const { error } = await supabase.storage
+        .from('bulletin-pdfs')
+        .upload(path, file, { contentType: 'application/pdf', upsert: false })
+      if (error) throw error
+
+      const entry = createPdfArchiveEntry({
+        id,
+        path,
+        file,
+        text,
+        bulletin,
+        createdAt: new Date().toISOString(),
+      })
+      setPdfArchive((current) => appendPdfArchiveEntry(current, entry))
+      setToast(text.trim()
+        ? `PDF extraído e arquivado para "${bulletinLabel(bulletin)}", sem alterar o anúncio.`
+        : `PDF arquivado para "${bulletinLabel(bulletin)}", sem alterar o anúncio. Não havia texto selecionável.`)
+    } catch (error) {
+      setToast(`Não foi possível arquivar o PDF: ${error.message}`)
+    } finally {
+      setArchivingPdfId(null)
     }
   }
 
@@ -755,12 +807,42 @@ function App() {
                     <tr key={item.id}>
                       <td><button className="client-cell" onClick={() => openBulletin(item)}><span className="table-file-icon"><Icon name="file" size={16} /></span><span className="table-title"><strong>{item.titulo_geral || 'Anúncios'}</strong><small>{item.subtitulo || 'Sem subtítulo'}</small></span></button></td>
                       <td>{formatDate(item.data)}</td><td>{item.anuncios?.length || 0}</td><td>{item.atualizado_em || 'Importado do histórico'}</td>
-                      <td><div className="table-actions"><button className="text-button" onClick={() => openBulletin(item)}>Abrir</button><button className="row-menu" title="Apagar anúncio" onClick={() => removeBulletin(item.id)}><Icon name="trash" size={16} /></button></div></td>
+                      <td><div className="table-actions">
+                        <button className="text-button" onClick={() => openBulletin(item)}>Abrir</button>
+                        <label className="small-button upload-label archive-pdf-button" aria-disabled={Boolean(archivingPdfId)} title="Extrair e arquivar sem alterar o anúncio">
+                          <Icon name="upload" size={14} /> {archivingPdfId === item.id ? 'Extraindo...' : 'Extrair PDF'}
+                          <input type="file" accept=".pdf,application/pdf" disabled={Boolean(archivingPdfId)} onChange={(event) => archiveBulletinPdf(event, item)} />
+                        </label>
+                        <button className="row-menu" title="Apagar anúncio" onClick={() => removeBulletin(item.id)}><Icon name="trash" size={16} /></button>
+                      </div></td>
                     </tr>
                   ))}</tbody>
                 </table>
                 {!filteredHistory.length && <div className="empty-state">Nenhum anúncio encontrado.</div>}
               </div>
+            </section>
+            <section className="panel table-panel pdf-archive-panel">
+              <div className="history-toolbar">
+                <div><h2>PDFs extraídos e arquivados</h2><p>Os arquivos e textos são guardados à parte, sem modificar os anúncios existentes.</p></div>
+              </div>
+              {pdfArchive.length ? (
+                <div className="pdf-archive-list">
+                  {pdfArchive.map((entry) => (
+                    <article className="pdf-archive-entry" key={entry.id}>
+                      <div className="table-file-icon"><Icon name="file" size={16} /></div>
+                      <div className="pdf-archive-title">
+                        <strong>{entry.pdf_name}</strong>
+                        <small>{entry.bulletin_date || 'Sem data'} · {entry.bulletin_title || 'Anúncio existente'} · {new Date(entry.created_at).toLocaleDateString('pt-BR')}</small>
+                      </div>
+                      <button className="text-button" onClick={() => openPdfAttachment(entry.pdf_path)}>Abrir PDF</button>
+                      <details>
+                        <summary>Texto extraído</summary>
+                        <p>{entry.extracted_text || 'Este PDF não contém texto selecionável.'}</p>
+                      </details>
+                    </article>
+                  ))}
+                </div>
+              ) : <div className="empty-state">Nenhum PDF foi arquivado.</div>}
             </section>
           </div>
         )}
