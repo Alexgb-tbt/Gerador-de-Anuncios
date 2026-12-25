@@ -243,6 +243,10 @@ function App() {
   const [needs, setNeeds] = useState(() => getStoredJson(NEEDS_KEY, defaultNeeds))
   const [needsHeader, setNeedsHeader] = useState(() => localStorage.getItem(NEEDS_HEADER_KEY) ?? '*Necessidades locais*')
   const [basePdfs, setBasePdfs] = useState(() => getStoredJson(BASE_PDFS_KEY, []))
+  const [basePdfsCollapsed, setBasePdfsCollapsed] = useState(false)
+  const [previewPdfRecord, setPreviewPdfRecord] = useState(null)
+  const [previewPdfUrl, setPreviewPdfUrl] = useState('')
+  const [previewPdfLoading, setPreviewPdfLoading] = useState(false)
   const [authUser, setAuthUser] = useState(null)
   const [authReady, setAuthReady] = useState(!supabase)
   const [authMode, setAuthMode] = useState('login')
@@ -611,6 +615,7 @@ function App() {
     skipDraftHistorySyncRef.current = true
     setDraft(newBulletin())
     setPostPdfPrompt(false)
+    setBasePdfsCollapsed(false)
     setActivePage('Histórico')
     setToast(`"${pdfName}" movido para PDFs guardados na base.`)
   }
@@ -650,6 +655,7 @@ function App() {
       }
 
       setBasePdfs((current) => [entry, ...current])
+      setBasePdfsCollapsed(false)
       setToast(`PDF "${file.name}" guardado na base sem alterar nenhum anúncio.`)
     } catch (error) {
       setToast(`Não foi possível importar o PDF: ${error.message}`)
@@ -697,6 +703,36 @@ function App() {
     } catch (error) {
       setToast(`Não foi possível ler o arquivo: ${error.message}`)
     }
+  }
+
+  async function openPdfPreview(pdf) {
+    if (previewPdfRecord?.id === pdf.id) {
+      setPreviewPdfRecord(null)
+      setPreviewPdfUrl('')
+      return
+    }
+
+    setPreviewPdfRecord(pdf)
+    setPreviewPdfUrl('')
+
+    if (!pdf.pdf_path) return
+
+    if (!supabase || !authUser) {
+      setToast('Entre na conta para carregar a prévia do PDF na nuvem.')
+      return
+    }
+
+    setPreviewPdfLoading(true)
+    const { data, error } = await supabase.storage
+      .from('bulletin-pdfs')
+      .createSignedUrl(pdf.pdf_path, 300)
+    setPreviewPdfLoading(false)
+
+    if (error) {
+      setToast(`Não foi possível carregar a prévia: ${error.message}`)
+      return
+    }
+    setPreviewPdfUrl(data.signedUrl)
   }
 
   async function openPdfAttachment(path, record = null) {
@@ -1039,24 +1075,117 @@ function App() {
               <section className="panel table-panel" style={{ marginTop: 14 }}>
                 <div className="history-toolbar">
                   <div><h2>PDFs guardados na base</h2><p>Ordenados pela data da descrição / nome do PDF</p></div>
+                  <div className="history-actions">
+                    <button
+                      type="button"
+                      className="secondary-button"
+                      onClick={() => {
+                        setBasePdfsCollapsed((prev) => {
+                          const next = !prev
+                          if (next) {
+                            setPreviewPdfRecord(null)
+                            setPreviewPdfUrl('')
+                          }
+                          return next
+                        })
+                      }}
+                    >
+                      {basePdfsCollapsed ? 'Expandir lista' : 'Recolher'}
+                    </button>
+                  </div>
                 </div>
-                <div className="table-wrap">
-                  <table>
-                    <thead><tr><th>Arquivo</th><th>Salvo em</th><th>Ações</th></tr></thead>
-                    <tbody>{sortedBasePdfs.map((pdf) => (
-                      <tr key={pdf.id}>
-                        <td><div className="client-cell"><span className="table-file-icon"><Icon name="file" size={16} /></span><span className="table-title"><strong>{pdf.pdf_name}</strong></span></div></td>
-                        <td>{pdf.extraido_em}</td>
-                        <td>
-                          <div className="table-actions">
-                            <button type="button" className="text-button" onClick={() => openPdfAttachment(pdf.pdf_path, pdf)}>Abrir PDF</button>
-                            <button type="button" className="row-menu" title="Remover da lista" onClick={() => setBasePdfs((current) => current.filter((item) => item.id !== pdf.id))}><Icon name="trash" size={16} /></button>
+                {!basePdfsCollapsed && (
+                  <>
+                    <div className="table-wrap">
+                      <table>
+                        <thead><tr><th>Arquivo</th><th>Salvo em</th><th>Ações</th></tr></thead>
+                        <tbody>{sortedBasePdfs.map((pdf) => (
+                          <tr key={pdf.id}>
+                            <td><div className="client-cell"><span className="table-file-icon"><Icon name="file" size={16} /></span><span className="table-title"><strong>{pdf.pdf_name}</strong></span></div></td>
+                            <td>{pdf.extraido_em}</td>
+                            <td>
+                              <div className="table-actions">
+                                <button type="button" className="text-button" onClick={() => openPdfAttachment(pdf.pdf_path, pdf)}>Abrir PDF</button>
+                                <button type="button" className="text-button" onClick={() => openPdfPreview(pdf)}>
+                                  {previewPdfRecord?.id === pdf.id ? 'Fechar prévia' : 'Prévia'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="row-menu"
+                                  title="Remover da lista"
+                                  onClick={() => {
+                                    if (previewPdfRecord?.id === pdf.id) {
+                                      setPreviewPdfRecord(null)
+                                      setPreviewPdfUrl('')
+                                    }
+                                    setBasePdfs((current) => current.filter((item) => item.id !== pdf.id))
+                                  }}
+                                >
+                                  <Icon name="trash" size={16} />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}</tbody>
+                      </table>
+                    </div>
+                    {previewPdfRecord && (
+                      <div className="panel" style={{ marginTop: 14, padding: 18 }}>
+                        <div className="panel-header" style={{ marginBottom: 12 }}>
+                          <div>
+                            <h3>Prévia: {previewPdfRecord.pdf_name}</h3>
+                            <p>Salvo em {previewPdfRecord.extraido_em}</p>
                           </div>
-                        </td>
-                      </tr>
-                    ))}</tbody>
-                  </table>
-                </div>
+                          <div style={{ display: 'flex', gap: 8 }}>
+                            <button type="button" className="secondary-button" onClick={() => openPdfAttachment(previewPdfRecord.pdf_path, previewPdfRecord)}>
+                              Abrir PDF
+                            </button>
+                            <button
+                              type="button"
+                              className="secondary-button"
+                              onClick={() => {
+                                setPreviewPdfRecord(null)
+                                setPreviewPdfUrl('')
+                              }}
+                            >
+                              Recolher prévia
+                            </button>
+                          </div>
+                        </div>
+                        {previewPdfLoading ? (
+                          <p className="empty-state">Carregando prévia do PDF...</p>
+                        ) : previewPdfUrl ? (
+                          <iframe
+                            src={previewPdfUrl}
+                            title={`Prévia de ${previewPdfRecord.pdf_name}`}
+                            style={{ width: '100%', height: 520, border: '1px solid var(--border, #e2e8f0)', borderRadius: 10 }}
+                          />
+                        ) : previewPdfRecord.bulletin_snapshot ? (
+                          <article className="bulletin-preview" style={{ maxWidth: '100%' }}>
+                            <h2>{previewPdfRecord.bulletin_snapshot.titulo_geral || 'Anúncios'}</h2>
+                            {previewPdfRecord.bulletin_snapshot.subtitulo && <h3>{previewPdfRecord.bulletin_snapshot.subtitulo}</h3>}
+                            {previewPdfRecord.bulletin_snapshot.data && <div className="preview-date">{previewPdfRecord.bulletin_snapshot.data}</div>}
+                            {previewPdfRecord.bulletin_snapshot.oracao_inicial && (
+                              <p className="preview-prayer"><strong>Oração inicial:</strong> {previewPdfRecord.bulletin_snapshot.oracao_inicial}</p>
+                            )}
+                            {previewPdfRecord.bulletin_snapshot.oracao_final && (
+                              <p className="preview-prayer"><strong>Oração final:</strong> {previewPdfRecord.bulletin_snapshot.oracao_final}</p>
+                            )}
+                            {previewPdfRecord.bulletin_snapshot.assuntos && <h4>{previewPdfRecord.bulletin_snapshot.assuntos}</h4>}
+                            {(previewPdfRecord.bulletin_snapshot.anuncios || []).map((item, idx) => (
+                              <section className="preview-announcement" key={idx}>
+                                <h5>{idx + 1}) {item.titulo || '(Sem título)'}</h5>
+                                <p><FormattedText text={item.corpo || ''} spans={item.negrito_spans || []} /></p>
+                              </section>
+                            ))}
+                          </article>
+                        ) : (
+                          <p className="empty-state">Este registro antigo não possui arquivo na nuvem nem conteúdo salvo para prévia.</p>
+                        )}
+                      </div>
+                    )}
+                  </>
+                )}
               </section>
             )}
           </div>
