@@ -251,7 +251,13 @@ function App() {
   const [draft, setDraft] = useState(() => getStoredJson(DRAFT_KEY, null) || newBulletin())
   const [activePage, setActivePage] = useState('Visão geral')
   const [needs, setNeeds] = useState(() => getStoredJson(NEEDS_KEY, defaultNeeds))
-  const [needsHeader, setNeedsHeader] = useState(() => getStoredJson(NEEDS_HEADER_KEY, null) ?? (localStorage.getItem(NEEDS_HEADER_KEY) || '*Necessidades locais*'))
+  const [needsHeader, setNeedsHeader] = useState(() => {
+    try {
+      return localStorage.getItem(NEEDS_HEADER_KEY) ?? '*Necessidades locais*'
+    } catch {
+      return '*Necessidades locais*'
+    }
+  })
   const [basePdfs, setBasePdfs] = useState(() => getStoredJson(BASE_PDFS_KEY, []))
   const [basePdfsCollapsed, setBasePdfsCollapsed] = useState(false)
   const [previewPdfId, setPreviewPdfId] = useState(null)
@@ -1356,10 +1362,3 @@ function App() {
 }
 
 export default App
-```[cite: 5]
-
-### Como aplicar e confirmar
-1. Cola este conteúdo no `src/App.jsx` do teu repositório e faz commit/push para o GitHub Pages[cite: 1, 5].
-2. Abre o site, cria um anúncio de teste e recarrega a página (`Ctrl + Shift + R`), confirmando que aparece no histórico e que a barra lateral mantém o estado de sincronização com a nuvem[cite: 5].
-
-Se depois do deploy ainda falhar a sincronização remota, verifica na tabela `congregation_workspaces` do Supabase se `user_id` tem constraint `UNIQUE` ou chave primária configurada.
