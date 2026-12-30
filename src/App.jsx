@@ -67,8 +67,18 @@ function newBulletin() {
 }
 
 function getStoredJson(key, fallback) {
-  const value = localStorage.getItem(key)
-  return value ? JSON.parse(value) : fallback
+  try {
+    const value = localStorage.getItem(key)
+    return value ? JSON.parse(value) : fallback
+  } catch {
+    return fallback
+  }
+}
+
+function setStoredValue(key, value) {
+  try {
+    localStorage.setItem(key, value)
+  } catch {}
 }
 
 function withTimeout(request, milliseconds = 15000) {
@@ -241,7 +251,7 @@ function App() {
   const [draft, setDraft] = useState(() => getStoredJson(DRAFT_KEY, null) || newBulletin())
   const [activePage, setActivePage] = useState('Visão geral')
   const [needs, setNeeds] = useState(() => getStoredJson(NEEDS_KEY, defaultNeeds))
-  const [needsHeader, setNeedsHeader] = useState(() => localStorage.getItem(NEEDS_HEADER_KEY) ?? '*Necessidades locais*')
+  const [needsHeader, setNeedsHeader] = useState(() => getStoredJson(NEEDS_HEADER_KEY, null) ?? (localStorage.getItem(NEEDS_HEADER_KEY) || '*Necessidades locais*'))
   const [basePdfs, setBasePdfs] = useState(() => getStoredJson(BASE_PDFS_KEY, []))
   const [basePdfsCollapsed, setBasePdfsCollapsed] = useState(false)
   const [previewPdfId, setPreviewPdfId] = useState(null)
@@ -288,23 +298,23 @@ function App() {
   }, [])
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(history))
+    setStoredValue(STORAGE_KEY, JSON.stringify(history))
   }, [history])
 
   useEffect(() => {
-    localStorage.setItem(DRAFT_KEY, JSON.stringify(draft))
+    setStoredValue(DRAFT_KEY, JSON.stringify(draft))
   }, [draft])
 
   useEffect(() => {
-    localStorage.setItem(NEEDS_KEY, JSON.stringify(needs))
+    setStoredValue(NEEDS_KEY, JSON.stringify(needs))
   }, [needs])
 
   useEffect(() => {
-    localStorage.setItem(NEEDS_HEADER_KEY, needsHeader)
+    setStoredValue(NEEDS_HEADER_KEY, needsHeader)
   }, [needsHeader])
 
   useEffect(() => {
-    localStorage.setItem(BASE_PDFS_KEY, JSON.stringify(basePdfs))
+    setStoredValue(BASE_PDFS_KEY, JSON.stringify(basePdfs))
   }, [basePdfs])
 
   useEffect(() => {
@@ -338,20 +348,27 @@ function App() {
           throw new Error('Os dados da nuvem estão incompletos. Seus dados locais foram mantidos.')
         }
         if (!current) return
-        setHistory(remote.history)
-        setDraft(remote.draft)
-        setNeeds(remote.needs)
-        setNeedsHeader(remote.needsHeader ?? '*Necessidades locais*')
-        setBasePdfs(Array.isArray(remote.basePdfs) ? remote.basePdfs : [])
+        const remoteHasContent = remote.history.length > 0 || (remote.basePdfs?.length || 0) > 0
+        const localHasContent = history.length > 0 || basePdfs.length > 0
+        if (remoteHasContent || !localHasContent) {
+          setHistory(remote.history)
+          setDraft(remote.draft)
+          setNeeds(remote.needs)
+          setNeedsHeader(remote.needsHeader ?? '*Necessidades locais*')
+          setBasePdfs(Array.isArray(remote.basePdfs) ? remote.basePdfs : [])
+        }
       } else {
         const { error: saveError } = await withTimeout(
           supabase
             .from('congregation_workspaces')
-            .upsert({
-              user_id: authUser.id,
-              state: { history, draft, needs, needsHeader, basePdfs },
-              updated_at: new Date().toISOString(),
-            }),
+            .upsert(
+              {
+                user_id: authUser.id,
+                state: { history, draft, needs, needsHeader, basePdfs },
+                updated_at: new Date().toISOString(),
+              },
+              { onConflict: 'user_id' },
+            ),
         )
         if (saveError) throw saveError
       }
@@ -375,11 +392,14 @@ function App() {
       const { error } = await withTimeout(
         supabase
           .from('congregation_workspaces')
-          .upsert({
-            user_id: authUser.id,
-            state: { history, draft, needs, needsHeader, basePdfs },
-            updated_at: new Date().toISOString(),
-          }),
+          .upsert(
+            {
+              user_id: authUser.id,
+              state: { history, draft, needs, needsHeader, basePdfs },
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: 'user_id' },
+          ),
       )
       if (error) {
         setCloudStatus(`Falha na sincronização: ${error.message}`)
@@ -396,10 +416,8 @@ function App() {
       return undefined
     }
     const ready = draft.anuncios.filter((item) => item.titulo.trim() || item.corpo.trim())
-    if (!ready.length || ready.some((item) => !item.titulo.trim() || !item.corpo.trim())) {
-      setSaveStatus(ready.length
-        ? 'Rascunho salvo automaticamente — complete o título e o texto para incluir no histórico'
-        : 'Rascunho salvo automaticamente neste navegador')
+    if (!ready.length) {
+      setSaveStatus('Rascunho salvo automaticamente neste navegador')
       return undefined
     }
     setSaveStatus('Salvando anúncios...')
@@ -412,7 +430,7 @@ function App() {
         oracao_inicial: draft.oracao_inicial,
         oracao_final: draft.oracao_final,
         assuntos: draft.assuntos,
-        anuncios: draft.anuncios.map((item) => ({
+        anuncios: ready.map((item) => ({
           titulo: item.titulo,
           corpo: item.corpo,
           negrito_spans: item.negrito_spans || [],
@@ -1338,3 +1356,10 @@ function App() {
 }
 
 export default App
+```[cite: 5]
+
+### Como aplicar e confirmar
+1. Cola este conteúdo no `src/App.jsx` do teu repositório e faz commit/push para o GitHub Pages[cite: 1, 5].
+2. Abre o site, cria um anúncio de teste e recarrega a página (`Ctrl + Shift + R`), confirmando que aparece no histórico e que a barra lateral mantém o estado de sincronização com a nuvem[cite: 5].
+
+Se depois do deploy ainda falhar a sincronização remota, verifica na tabela `congregation_workspaces` do Supabase se `user_id` tem constraint `UNIQUE` ou chave primária configurada.
