@@ -9,6 +9,26 @@ const DRAFT_KEY = 'gerador-anuncios-rascunho-v1'
 const NEEDS_KEY = 'gerador-anuncios-necessidades-v1'
 const NEEDS_HEADER_KEY = 'gerador-anuncios-cabecalho-necessidades-v1'
 const BASE_PDFS_KEY = 'gerador-anuncios-base-pdfs-v1'
+const SYNC_KEY = 'gerador-anuncios-ultima-sincronizacao-v1'
+const BACKUP_KEY = 'gerador-anuncios-copia-antes-da-nuvem-v1'
+
+// Marca o que já foi gravado na nuvem, para saber se há alterações pendentes.
+function syncMark(userId, state) {
+  const text = JSON.stringify(state)
+  let hash = 5381
+  for (let i = 0; i < text.length; i += 1) hash = ((hash * 33) ^ text.charCodeAt(i)) >>> 0
+  return `${userId}:${text.length}:${hash}`
+}
+
+async function saveWorkspace(userId, state) {
+  const { error } = await withTimeout(
+    supabase
+      .from('congregation_workspaces')
+      .upsert({ user_id: userId, state, updated_at: new Date().toISOString() }),
+  )
+  if (error) throw error
+  localStorage.setItem(SYNC_KEY, syncMark(userId, state))
+}
 
 const defaultNeeds = [
   { texto: 'Prepare sua mochila de emergência', feito: false },
@@ -67,18 +87,8 @@ function newBulletin() {
 }
 
 function getStoredJson(key, fallback) {
-  try {
-    const value = localStorage.getItem(key)
-    return value ? JSON.parse(value) : fallback
-  } catch {
-    return fallback
-  }
-}
-
-function setStoredValue(key, value) {
-  try {
-    localStorage.setItem(key, value)
-  } catch {}
+  const value = localStorage.getItem(key)
+  return value ? JSON.parse(value) : fallback
 }
 
 function withTimeout(request, milliseconds = 15000) {
@@ -251,13 +261,7 @@ function App() {
   const [draft, setDraft] = useState(() => getStoredJson(DRAFT_KEY, null) || newBulletin())
   const [activePage, setActivePage] = useState('Visão geral')
   const [needs, setNeeds] = useState(() => getStoredJson(NEEDS_KEY, defaultNeeds))
-  const [needsHeader, setNeedsHeader] = useState(() => {
-    try {
-      return localStorage.getItem(NEEDS_HEADER_KEY) ?? '*Necessidades locais*'
-    } catch {
-      return '*Necessidades locais*'
-    }
-  })
+  const [needsHeader, setNeedsHeader] = useState(() => localStorage.getItem(NEEDS_HEADER_KEY) ?? '*Necessidades locais*')
   const [basePdfs, setBasePdfs] = useState(() => getStoredJson(BASE_PDFS_KEY, []))
   const [basePdfsCollapsed, setBasePdfsCollapsed] = useState(false)
   const [previewPdfId, setPreviewPdfId] = useState(null)
@@ -285,6 +289,7 @@ function App() {
   const pendingPrintAfterRenderRef = useRef(false)
   const importBackupRef = useRef(null)
   const importBasePdfRef = useRef(null)
+  const userIdRef = useRef(null)
 
   useEffect(() => {
     const onResize = () => setIsWidePreview(window.innerWidth >= 1100)
@@ -297,30 +302,36 @@ function App() {
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
       setAuthUser(session?.user ?? null)
       setAuthReady(true)
-      setCloudReady(false)
+      // O Supabase repete este evento (renovação do login, volta à aba).
+      // Só recarrega se o usuário mudar; antes, isso desligava a gravação.
+      const userId = session?.user?.id ?? null
+      if (userId !== userIdRef.current) {
+        userIdRef.current = userId
+        setCloudReady(false)
+      }
       if (!session) setCloudStatus('Desconectado')
     })
     return () => subscription.unsubscribe()
   }, [])
 
   useEffect(() => {
-    setStoredValue(STORAGE_KEY, JSON.stringify(history))
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(history))
   }, [history])
 
   useEffect(() => {
-    setStoredValue(DRAFT_KEY, JSON.stringify(draft))
+    localStorage.setItem(DRAFT_KEY, JSON.stringify(draft))
   }, [draft])
 
   useEffect(() => {
-    setStoredValue(NEEDS_KEY, JSON.stringify(needs))
+    localStorage.setItem(NEEDS_KEY, JSON.stringify(needs))
   }, [needs])
 
   useEffect(() => {
-    setStoredValue(NEEDS_HEADER_KEY, needsHeader)
+    localStorage.setItem(NEEDS_HEADER_KEY, needsHeader)
   }, [needsHeader])
 
   useEffect(() => {
-    setStoredValue(BASE_PDFS_KEY, JSON.stringify(basePdfs))
+    localStorage.setItem(BASE_PDFS_KEY, JSON.stringify(basePdfs))
   }, [basePdfs])
 
   useEffect(() => {
@@ -348,35 +359,34 @@ function App() {
       )
       if (error) throw error
 
-      if (data?.state) {
+      if (!current) return
+      const local = { history, draft, needs, needsHeader, basePdfs }
+      const lastSync = localStorage.getItem(SYNC_KEY)
+      const hasPending = lastSync?.startsWith(`${authUser.id}:`) && lastSync !== syncMark(authUser.id, local)
+
+      if (data?.state && !hasPending) {
         const remote = data.state
         if (!Array.isArray(remote.history) || !Array.isArray(remote.needs) || !remote.draft) {
           throw new Error('Os dados da nuvem estão incompletos. Seus dados locais foram mantidos.')
         }
-        if (!current) return
-        const remoteHasContent = remote.history.length > 0 || (remote.basePdfs?.length || 0) > 0
-        const localHasContent = history.length > 0 || basePdfs.length > 0
-        if (remoteHasContent || !localHasContent) {
-          setHistory(remote.history)
-          setDraft(remote.draft)
-          setNeeds(remote.needs)
-          setNeedsHeader(remote.needsHeader ?? '*Necessidades locais*')
-          setBasePdfs(Array.isArray(remote.basePdfs) ? remote.basePdfs : [])
+        const next = {
+          history: remote.history,
+          draft: remote.draft,
+          needs: remote.needs,
+          needsHeader: remote.needsHeader ?? '*Necessidades locais*',
+          basePdfs: Array.isArray(remote.basePdfs) ? remote.basePdfs : [],
         }
+        // Guarda uma cópia do que estava no navegador antes de substituir.
+        if (!lastSync) localStorage.setItem(BACKUP_KEY, JSON.stringify(local))
+        setHistory(next.history)
+        setDraft(next.draft)
+        setNeeds(next.needs)
+        setNeedsHeader(next.needsHeader)
+        setBasePdfs(next.basePdfs)
+        localStorage.setItem(SYNC_KEY, syncMark(authUser.id, next))
       } else {
-        const { error: saveError } = await withTimeout(
-          supabase
-            .from('congregation_workspaces')
-            .upsert(
-              {
-                user_id: authUser.id,
-                state: { history, draft, needs, needsHeader, basePdfs },
-                updated_at: new Date().toISOString(),
-              },
-              { onConflict: 'user_id' },
-            ),
-        )
-        if (saveError) throw saveError
+        // Há alterações que não chegaram à nuvem (ou a nuvem está vazia).
+        await saveWorkspace(authUser.id, local)
       }
 
       if (current) {
@@ -395,23 +405,12 @@ function App() {
     if (!supabase || !authUser || !cloudReady) return undefined
     const timer = window.setTimeout(async () => {
       setCloudStatus('Sincronizando...')
-      const { error } = await withTimeout(
-        supabase
-          .from('congregation_workspaces')
-          .upsert(
-            {
-              user_id: authUser.id,
-              state: { history, draft, needs, needsHeader, basePdfs },
-              updated_at: new Date().toISOString(),
-            },
-            { onConflict: 'user_id' },
-          ),
-      )
-      if (error) {
+      try {
+        await saveWorkspace(authUser.id, { history, draft, needs, needsHeader, basePdfs })
+        setCloudStatus(`Sincronizado às ${new Date().toLocaleTimeString('pt-BR')}`)
+      } catch (error) {
         setCloudStatus(`Falha na sincronização: ${error.message}`)
-        return
       }
-      setCloudStatus(`Sincronizado às ${new Date().toLocaleTimeString('pt-BR')}`)
     }, 700)
     return () => window.clearTimeout(timer)
   }, [authUser?.id, cloudReady, history, draft, needs, needsHeader, basePdfs])
@@ -422,8 +421,10 @@ function App() {
       return undefined
     }
     const ready = draft.anuncios.filter((item) => item.titulo.trim() || item.corpo.trim())
-    if (!ready.length) {
-      setSaveStatus('Rascunho salvo automaticamente neste navegador')
+    if (!ready.length || ready.some((item) => !item.titulo.trim() || !item.corpo.trim())) {
+      setSaveStatus(ready.length
+        ? 'Rascunho salvo automaticamente — complete o título e o texto para incluir no histórico'
+        : 'Rascunho salvo automaticamente neste navegador')
       return undefined
     }
     setSaveStatus('Salvando anúncios...')
@@ -436,7 +437,7 @@ function App() {
         oracao_inicial: draft.oracao_inicial,
         oracao_final: draft.oracao_final,
         assuntos: draft.assuntos,
-        anuncios: ready.map((item) => ({
+        anuncios: draft.anuncios.map((item) => ({
           titulo: item.titulo,
           corpo: item.corpo,
           negrito_spans: item.negrito_spans || [],
